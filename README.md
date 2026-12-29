@@ -3,8 +3,7 @@
 A Java 21 command line tool that finds duplicate files, splits files into chunks, stores each
 unique chunk once, and measures the space saved. It uses only the JDK.
 
-**[Try the online demo](https://gurusaiprasadreddy.github.io/Intelligent-File-Deduplication/)** in your
-browser (nothing is uploaded), or [download the latest release](https://github.com/Gurusaiprasadreddy/Intelligent-File-Deduplication/releases/latest).
+[download the latest release](https://github.com/Gurusaiprasadreddy/Intelligent-File-Deduplication/releases/latest).
 
 ## The problem
 
