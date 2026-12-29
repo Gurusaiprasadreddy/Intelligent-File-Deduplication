@@ -3,7 +3,10 @@
 A Java 21 command line tool that finds duplicate files, splits files into chunks, stores each
 unique chunk once, and measures the space saved. It uses only the JDK.
 
-[download the latest release](https://github.com/Gurusaiprasadreddy/Intelligent-File-Deduplication/releases/latest).
+**Live demo: <https://intelligent-file-deduplication.onrender.com>**
+(runs in your browser; your files are not uploaded)
+
+[Download the latest release](https://github.com/Gurusaiprasadreddy/Intelligent-File-Deduplication/releases/latest).
 
 ## The problem
 
@@ -87,7 +90,7 @@ Each step depends only on the earlier ones, so this is also a good order to read
 | 9. Command line | `Main` | Argument parsing and reports |
 | 10. Dashboard | `Dashboard`, `dashboard.html`, `SampleData` | The JDK's built-in `HttpServer` with a small JSON API |
 
-The online demo is in `docs/`, served by GitHub Pages. `docs/dedup.js` repeats the chunking in
+The online demo is in `docs/`, hosted on Render and GitHub Pages. `docs/dedup.js` repeats the chunking in
 JavaScript and must stay in step with the Java chunkers.
 
 ## The algorithms
