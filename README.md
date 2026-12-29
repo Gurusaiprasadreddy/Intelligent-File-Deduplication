@@ -132,17 +132,14 @@ deletes the sample files and any store inside the sample folder. If port 8080 is
 ## How it works
 
 ```mermaid
-flowchart LR
-    A[Folder] --> B[Scan files]
-    B --> C[Cut into chunks]
-    C --> D[Hash each chunk]
-    D --> E{Already stored?}
-    E -->|No| F[(Chunk files)]
-    E -->|Yes| G[Reuse it]
-    F --> H[(SQLite: which chunks make up each file)]
-    G --> H
-    H --> I[Restore and check hashes]
-    F --> I
+flowchart TB
+    A[Scan the folder] --> B[Cut each file into chunks and hash them]
+    B --> C{Chunk already stored?}
+    C -->|No| D[(Chunk files)]
+    C -->|Yes| E[Reuse it]
+    D --> F[(SQLite: the chunks of each file, in order)]
+    E --> F
+    F --> G[Restore: join the chunks and check every hash]
 ```
 
 ## How it was built, step by step
