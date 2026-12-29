@@ -1,7 +1,8 @@
 # Intelligent File Deduplication & Storage Optimization Engine
 
-A Java 21 command line tool that finds duplicate files, splits files into chunks, stores each
-unique chunk once, and measures the space saved. It uses only the JDK.
+A Java 21 desktop app and command line tool that finds duplicate files, splits files into chunks, stores each
+unique chunk once, and measures the space saved. It uses JavaFX for the app and
+SQLite for its metadata; the algorithms are written from scratch.
 
 **Live demo: <https://intelligent-file-deduplication.onrender.com>**
 (runs in your browser; your files are not uploaded)
@@ -33,15 +34,22 @@ near the start (`dedup analyze`, 16K chunks):
 
 ## Build and run
 
-Needs JDK 21 or newer. In PowerShell:
+Needs Windows, JDK 21 or newer, and internet access for the first build. In PowerShell:
 
 ```
-.\build.cmd test        # compile, package, run the tests
+.\build.cmd test        # compile, run the tests, create target\dedup.jar
+.\dedup.cmd app         # open the desktop app
 .\dedup.cmd             # show all commands
 ```
 
+Maven does not need to be installed: the included wrapper downloads it. On Linux or macOS, run
+`./mvnw package` and then `java -jar target/dedup.jar`. The jar contains the JavaFX and native
+libraries of the system it was built on.
+
 | Command | Purpose |
 |---|---|
+| `dedup app` | Open the desktop app |
+| `dedup dashboard` | Open the web dashboard |
 | `dedup scan <dir>` | List identical files |
 | `dedup analyze <dir>` | Compare the savings of each strategy |
 | `dedup diff <old> <new>` | Show which blocks of a file changed |
@@ -51,10 +59,24 @@ Needs JDK 21 or newer. In PowerShell:
 | `dedup restore <store> latest <target>` | Rebuild a snapshot, checking every hash |
 | `dedup verify <store>` | Find missing or corrupt chunks |
 | `dedup stats <store>` | Storage savings across all snapshots |
+| `dedup benchmark <dir>` | Time chunk sizes, chunkers and threads |
 
-`scan`, `analyze` and `diff` only read. No command deletes or changes your source files.
+Add `--csv report.csv` to `scan`, `analyze`, `benchmark` or `stats` to save the report for a spreadsheet.
 
-## Dashboard
+`scan`, `analyze`, `diff` and `benchmark` only read. No command deletes or changes your source files.
+
+## Desktop app
+
+`.\dedup.cmd app` opens a JavaFX window with three tabs:
+
+- **Savings**: choose a folder, compare the four strategies, list identical files, export CSV.
+- **Backups**: back up, verify, see what changed, and restore any snapshot to an empty folder.
+- **Benchmark**: compare chunk sizes, fixed-size against content-defined chunks, and one thread against many.
+
+JavaFX prints an "Unsupported JavaFX configuration" warning at startup because it is packed into a
+single jar. It is harmless.
+
+## Web dashboard
 
 ```
 .\dedup.cmd dashboard
@@ -68,7 +90,8 @@ A two-minute demo:
 3. **Compare versions** shows two versions of a file that differ by 5 inserted bytes. With fixed-size
    chunks every block changed; with content-defined chunks only the first one did.
 4. **Backups**: click *Back up now*, then *Edit sample files*, then *Back up now* again. Each new
-   snapshot adds only the changed blocks. *Verify* re-reads every chunk.
+   snapshot adds only the changed blocks. *Verify* re-reads every chunk, and
+   *Restore* rebuilds a snapshot.
 
 You can also enter your own folders. Press Ctrl+C in the terminal to stop the dashboard, which also
 deletes the sample files and any store inside the sample folder. If port 8080 is busy, add `--port 8081`.
@@ -85,13 +108,50 @@ Each step depends only on the earlier ones, so this is also a good order to read
 | 4. Cut into chunks | `Chunker`, `FixedChunker`, `ContentDefinedChunker` | One streaming loop, two ways to choose a boundary |
 | 5. Detect changed blocks | `ChunkRef`, `BlockDiff` | Set difference of chunk hashes, merged into byte ranges |
 | 6. Store chunks once | `ChunkStore` | File name = hash of content; write to a temp file, then rename |
-| 7. Back up and restore | `Snapshot`, `BackupEngine` | A file becomes an ordered list of chunk hashes |
-| 8. Measure savings | `SavingsAnalyzer`, `BackupEngine.stats` | Logical size compared with stored size |
-| 9. Command line | `Main` | Argument parsing and reports |
-| 10. Dashboard | `Dashboard`, `dashboard.html`, `SampleData` | The JDK's built-in `HttpServer` with a small JSON API |
+| 7. Record metadata | `MetadataDatabase`, `Snapshot` | SQLite tables; a file is an ordered list of chunks |
+| 8. Back up and restore | `BackupEngine` | Save chunks first, then the snapshot in one transaction |
+| 9. Use all processor cores | `ParallelChunker` | Many small files at once; many chunks of a large file at once |
+| 10. Measure and report | `SavingsAnalyzer`, `Benchmark`, `Report` | Logical size compared with stored size; CSV export |
+| 11. Command line | `Main` | Argument parsing and reports |
+| 12. Desktop app | `DesktopApp` | JavaFX, with work on a background thread so the window never freezes |
+| 13. Web dashboard | `Dashboard`, `dashboard.html`, `SampleData` | The JDK's built-in `HttpServer` with a small JSON API |
 
 The online demo is in `docs/`, hosted on Render and GitHub Pages. `docs/dedup.js` repeats the chunking in
 JavaScript and must stay in step with the Java chunkers.
+
+## How data is stored
+
+```
+store/objects/ab/abcd...    one file per unique chunk, named by its SHA-256
+store/metadata.db           SQLite database
+```
+
+| Table | Holds |
+|---|---|
+| `snapshots` | One row per backup: time, source folder, chunker |
+| `directories` | Folders in a snapshot, so empty ones are restored too |
+| `files` | Path, size, modified time and SHA-256 of each file |
+| `chunks` | The chunk hash index: each unique hash once |
+| `file_chunks` | Which chunks make up a file, in order |
+
+Stores made by version 1.0.0, which kept snapshots in text files, are imported when first opened.
+
+## Benchmark
+
+240 MB of random data (a file, an exact copy, and a copy with 5 bytes inserted) on a 16-thread PC,
+with the files already in memory. Results vary by computer; run `dedup benchmark` for your own.
+
+| Chunk size | Fixed: saved | Fixed: speed | CDC: saved | CDC: speed | CDC chunks to track |
+|---|---|---|---|---|---|
+| 4 KiB | 33.3% | 1526 MiB/s | 66.7% | 650 MiB/s | 17,155 |
+| 16 KiB | 33.3% | 1775 MiB/s | 66.7% | 739 MiB/s | 4,297 |
+| 64 KiB | 33.3% | 1895 MiB/s | 66.6% | 798 MiB/s | 1,076 |
+| 256 KiB | 33.3% | 1565 MiB/s | 66.5% | 761 MiB/s | 266 |
+| 1 MiB | 33.3% | 1209 MiB/s | 66.2% | 796 MiB/s | 70 |
+
+CDC saves twice as much here but runs at about half the speed, because it examines nearly every byte
+to find boundaries. That search is sequential within a file, so for large files extra threads make
+CDC only about 1.3 to 1.5 times faster.
 
 ## The algorithms
 

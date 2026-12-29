@@ -19,6 +19,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Future;
 
 /** Backup, restore, verify and statistics on top of a {@link ChunkStore}. */
 final class BackupEngine {
@@ -26,6 +27,11 @@ final class BackupEngine {
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS").withZone(ZoneOffset.UTC);
 
     record BackupResult(Snapshot snapshot, int newChunks, long newBytes, List<Skipped> skipped) {}
+
+    private record StoredChunk(ChunkRef ref, boolean isNew) {}
+
+    /** Either an entry or the reason the file was skipped. */
+    private record FileResult(FileEntry entry, int newChunks, long newBytes, Skipped skipped) {}
 
     record VerifyResult(int checked, List<String> problems) {}
 
@@ -35,7 +41,7 @@ final class BackupEngine {
      * @param chunkBytes      what the chunks actually take
      */
     record Stats(int snapshots, int files, int chunks, long logicalBytes, long fileLevelBytes,
-                 long chunkBytes, long snapshotBytes) {}
+                 long chunkBytes, long metadataBytes) {}
 
     /** @param newBytes size of the chunks that no earlier snapshot uses */
     record HistoryPoint(String id, int files, long bytes, long newBytes) {}
@@ -51,42 +57,71 @@ final class BackupEngine {
         Path root = source.toRealPath();
         List<Skipped> skipped = new ArrayList<>(scan.skipped());
         List<FileEntry> entries = new ArrayList<>();
-        int[] newChunks = {0};
-        long[] newBytes = {0};
+        int newChunks = 0;
+        long newBytes = 0;
 
-        for (ScannedFile file : scan.files()) {
-            // One pass over the file produces the chunks and the whole-file hash.
-            MessageDigest whole = Hashes.newDigest();
-            List<ChunkRef> chunks = new ArrayList<>();
-            InputStream in;
+        try (ParallelChunker worker = new ParallelChunker(ParallelChunker.defaultThreads())) {
+            List<Future<FileResult>> results = new ArrayList<>();
+            for (ScannedFile file : scan.files()) {
+                Future<FileResult> result = worker.submit(file.size(), w -> storeFile(root, file, chunker, w));
+                results.add(result);
+                if (result.state() == Future.State.FAILED) {
+                    break; // reported below; no point in reading the rest
+                }
+            }
             try {
-                in = Files.newInputStream(file.path());
-            } catch (IOException e) { // locked, deleted or not permitted: back up the rest
-                skipped.add(new Skipped(file.path(), e.toString()));
-                continue;
-            }
-            // Errors after this point may come from the store itself (disk full), so they abort.
-            try (in) {
-                chunker.split(in, (buffer, offset, length) -> {
-                    whole.update(buffer, offset, length);
-                    ChunkRef chunk = new ChunkRef(Hashes.of(buffer, offset, length), length);
-                    if (store.put(chunk.hash(), buffer, offset, length)) {
-                        newChunks[0]++;
-                        newBytes[0] += length;
+                for (Future<FileResult> pending : results) {
+                    FileResult result = ParallelChunker.await(pending);
+                    if (result.skipped() != null) {
+                        skipped.add(result.skipped());
+                    } else {
+                        entries.add(result.entry());
+                        newChunks += result.newChunks();
+                        newBytes += result.newBytes();
                     }
-                    chunks.add(chunk);
-                });
+                }
+            } finally {
+                results.forEach(pending -> pending.cancel(false)); // only has an effect after a failure
             }
-            // The size actually read, in case the file changed since the scan.
-            long size = chunks.stream().mapToLong(ChunkRef::length).sum();
-            entries.add(new FileEntry(relative(root, file.path()), size, file.modifiedMillis(),
-                    Hashes.hex(whole.digest()), chunks));
         }
 
         List<String> directories = scan.directories().stream().map(d -> relative(root, d)).toList();
         Snapshot snapshot = new Snapshot(nextId(), root.toString(), chunker.describe(), directories, entries);
         store.save(snapshot); // last, so a snapshot never refers to chunks that were not written
-        return new BackupResult(snapshot, newChunks[0], newBytes[0], skipped);
+        return new BackupResult(snapshot, newChunks, newBytes, skipped);
+    }
+
+    private FileResult storeFile(Path root, ScannedFile file, Chunker chunker, ParallelChunker worker)
+            throws IOException {
+        InputStream in;
+        try {
+            in = Files.newInputStream(file.path());
+        } catch (IOException e) { // locked, deleted or not permitted: back up the rest
+            return new FileResult(null, 0, 0, new Skipped(file.path(), e.toString()));
+        }
+        // One pass over the file produces the chunks and the whole-file hash. Errors from here on
+        // may come from the store itself (disk full), so they abort the backup.
+        MessageDigest whole = Hashes.newDigest();
+        List<StoredChunk> stored;
+        try (in) {
+            stored = worker.process(in, chunker, whole, (buffer, offset, length) -> {
+                String hash = Hashes.of(buffer, offset, length);
+                return new StoredChunk(new ChunkRef(hash, length), store.put(hash, buffer, offset, length));
+            });
+        }
+        long size = 0; // the size actually read, in case the file changed since the scan
+        int newChunks = 0;
+        long newBytes = 0;
+        for (StoredChunk chunk : stored) {
+            size += chunk.ref().length();
+            if (chunk.isNew()) {
+                newChunks++;
+                newBytes += chunk.ref().length();
+            }
+        }
+        FileEntry entry = new FileEntry(relative(root, file.path()), size, file.modifiedMillis(),
+                Hashes.hex(whole.digest()), stored.stream().map(StoredChunk::ref).toList());
+        return new FileResult(entry, newChunks, newBytes, null);
     }
 
     /** Rebuilds a snapshot, checking every chunk and every finished file against its hash. */
@@ -99,24 +134,39 @@ final class BackupEngine {
         for (String directory : snapshot.directories()) {
             Files.createDirectories(resolveInside(root, directory));
         }
-        for (FileEntry file : snapshot.files()) {
-            Path path = resolveInside(root, file.path());
-            Files.createDirectories(path.getParent());
-            MessageDigest whole = Hashes.newDigest();
-            try (OutputStream out = Files.newOutputStream(path)) {
-                for (ChunkRef chunk : file.chunks()) {
-                    byte[] data = store.get(chunk);
-                    whole.update(data);
-                    out.write(data);
+        try (ParallelChunker worker = new ParallelChunker(ParallelChunker.defaultThreads())) {
+            List<Future<Path>> results = new ArrayList<>();
+            for (FileEntry file : snapshot.files()) {
+                results.add(worker.submit(file.size(), w -> restoreFile(root, file)));
+            }
+            try {
+                for (Future<Path> result : results) {
+                    ParallelChunker.await(result);
                 }
-            } catch (IOException e) {
-                throw new IOException("Cannot restore " + file.path() + ": " + e.getMessage(), e);
+            } finally {
+                results.forEach(result -> result.cancel(false)); // only has an effect after a failure
             }
-            if (!Hashes.hex(whole.digest()).equals(file.hash())) {
-                throw new IOException("Restored file does not match its hash: " + file.path());
-            }
-            Files.setLastModifiedTime(path, FileTime.fromMillis(file.modifiedMillis()));
         }
+    }
+
+    private Path restoreFile(Path root, FileEntry file) throws IOException {
+        Path path = resolveInside(root, file.path());
+        Files.createDirectories(path.getParent());
+        MessageDigest whole = Hashes.newDigest();
+        try (OutputStream out = Files.newOutputStream(path)) {
+            for (ChunkRef chunk : file.chunks()) {
+                byte[] data = store.get(chunk);
+                whole.update(data);
+                out.write(data);
+            }
+        } catch (IOException e) {
+            throw new IOException("Cannot restore " + file.path() + ": " + e.getMessage(), e);
+        }
+        if (!Hashes.hex(whole.digest()).equals(file.hash())) {
+            throw new IOException("Restored file does not match its hash: " + file.path());
+        }
+        Files.setLastModifiedTime(path, FileTime.fromMillis(file.modifiedMillis()));
+        return path;
     }
 
     /** Re-reads every chunk that any snapshot needs. */
@@ -152,7 +202,7 @@ final class BackupEngine {
         }
         Map<String, Long> chunks = store.listChunks();
         return new Stats(ids.size(), files, chunks.size(), logical, sum(distinctFiles), sum(chunks),
-                store.snapshotBytes());
+                store.metadataBytes());
     }
 
     /** What each snapshot added, oldest first. */

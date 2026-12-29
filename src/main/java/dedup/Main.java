@@ -28,13 +28,17 @@ public final class Main {
               restore <store> <id|latest> <target-dir>
               verify <store>                 re-read the chunks and check their hashes
               stats <store>                  storage savings across all snapshots
+              benchmark <dir>                time chunk sizes, chunkers and threads (read-only)
 
+              app                            open the desktop application
               dashboard                      open the visual dashboard in your browser
 
             Options for analyze, diff and backup:
               --size <n>       average chunk size, such as 4K or 1M (default 16K)
             Options for diff and backup:
               --chunker <c>    cdc (default) or fixed
+            Options for scan, analyze, benchmark and stats:
+              --csv <file.csv> also save the report as CSV
             Options for dashboard:
               --port <n>       default 8080
               --no-open        do not open a browser
@@ -84,6 +88,7 @@ public final class Main {
         List<String> operands = new ArrayList<>();
         int size = DEFAULT_CHUNK_SIZE;
         String chunker = "cdc";
+        Path csv = null;
         for (int i = 1; i < args.length; i++) {
             if (args[i].startsWith("--")) {
                 boolean chunks = Set.of("analyze", "diff", "backup").contains(args[0]);
@@ -94,6 +99,8 @@ public final class Main {
                     size = parseSize(args[++i]);
                 } else if (args[i].equals("--chunker") && chunks && !args[0].equals("analyze")) {
                     chunker = args[++i];
+                } else if (args[i].equals("--csv") && Set.of("scan", "analyze", "benchmark", "stats").contains(args[0])) {
+                    csv = Path.of(args[++i]);
                 } else {
                     throw new UsageException("Option " + args[i] + " is not valid for " + args[0]);
                 }
@@ -103,7 +110,8 @@ public final class Main {
         }
         int count = operands.size();
         boolean valid = switch (args[0]) {
-            case "scan", "analyze", "list", "verify", "stats" -> count == 1;
+            case "scan", "analyze", "benchmark", "list", "verify", "stats" -> count == 1;
+            case "app" -> count == 0;
             case "diff", "backup" -> count == 2;
             case "changes" -> count == 1 || count == 3;
             case "restore" -> count == 3;
@@ -112,23 +120,29 @@ public final class Main {
         if (!valid) {
             throw new UsageException("Wrong number of arguments for " + args[0]);
         }
+        if (args[0].equals("app")) {
+            DesktopApp.open();
+            return 0;
+        }
         Path first = Path.of(operands.getFirst());
         return switch (args[0]) {
-            case "scan" -> scan(first);
-            case "analyze" -> analyze(first, size);
+            case "scan" -> scan(first, csv);
+            case "analyze" -> analyze(first, size, csv);
+            case "benchmark" -> benchmark(first, csv);
             case "diff" -> diff(first, Path.of(operands.get(1)), Chunker.create(chunker, size));
             case "backup" -> backup(first, Path.of(operands.get(1)), Chunker.create(chunker, size));
             case "list" -> list(first);
             case "changes" -> changes(first, operands);
             case "restore" -> restore(first, operands.get(1), Path.of(operands.get(2)));
             case "verify" -> verify(first);
-            default -> stats(first);
+            default -> stats(first, csv);
         };
     }
 
-    private static int scan(Path dir) throws IOException, InterruptedException {
+    private static int scan(Path dir, Path csv) throws IOException, InterruptedException {
         FileScanner.Result scan = FileScanner.scan(dir, null);
         DuplicateFinder.Result result = DuplicateFinder.find(scan.files());
+        save(Report.duplicates(result), csv);
         int number = 0;
         for (DuplicateFinder.Group group : result.groups()) {
             print("Group %d: %d copies of %s, wasting %s  [sha256 %s]", ++number, group.files().size(),
@@ -144,9 +158,10 @@ public final class Main {
         return reportSkipped(join(scan.skipped(), result.skipped()));
     }
 
-    private static int analyze(Path dir, int size) throws IOException, InterruptedException {
+    private static int analyze(Path dir, int size, Path csv) throws IOException, InterruptedException {
         FileScanner.Result scan = FileScanner.scan(dir, null);
         SavingsAnalyzer.Result result = SavingsAnalyzer.analyze(scan.files(), size);
+        save(Report.savings(result), csv);
         print("%d files, %s", scan.files().size(), bytes(result.logicalBytes()));
         print("");
         print("%-16s %10s %12s %9s %9s", "Strategy", "Units", "Stored", "Saved", "Time");
@@ -155,6 +170,33 @@ public final class Main {
                     percent(result.logicalBytes() - row.storedBytes(), result.logicalBytes()), row.millis());
         }
         return reportSkipped(join(scan.skipped(), result.skipped()));
+    }
+
+    private static int benchmark(Path dir, Path csv) throws IOException {
+        FileScanner.Result scan = FileScanner.scan(dir, null);
+        if (scan.totalBytes() == 0) {
+            throw new IOException("Nothing to measure: no data in " + dir);
+        }
+        Benchmark.Result result = Benchmark.run(scan.files(), ParallelChunker.defaultThreads());
+        save(Report.benchmark(result), csv);
+        print("%d files, %s, %d threads", result.files(), bytes(result.bytes()), result.threads());
+        print("");
+        print("%-8s %10s %9s %11s %7s %11s %11s %8s %12s", "Chunker", "Size", "Chunks", "Stored", "Saved",
+                "1 thread", "Parallel", "Speedup", "Throughput");
+        for (Benchmark.Row row : result.rows()) {
+            print("%-8s %10s %9d %11s %7s %8.0f ms %8.0f ms %7.1fx %6.0f MiB/s", row.chunker(), bytes(row.chunkSize()),
+                    row.chunks(), bytes(row.storedBytes()), percent(result.bytes() - row.storedBytes(), result.bytes()),
+                    row.singleNanos() / 1e6, row.parallelNanos() / 1e6, row.speedup(),
+                    row.parallelMiBPerSecond(result.bytes()));
+        }
+        return reportSkipped(scan.skipped());
+    }
+
+    private static void save(Report report, Path csv) throws IOException {
+        if (csv != null) {
+            report.save(csv);
+            System.err.println("Saved " + csv);
+        }
     }
 
     private static int diff(Path before, Path after, Chunker chunker) throws IOException {
@@ -244,14 +286,18 @@ public final class Main {
         return result.problems().isEmpty() ? 0 : 1;
     }
 
-    private static int stats(Path storePath) throws IOException {
-        BackupEngine.Stats s = new BackupEngine(ChunkStore.open(storePath)).stats();
-        long stored = s.chunkBytes() + s.snapshotBytes();
+    private static int stats(Path storePath, Path csv) throws IOException {
+        BackupEngine engine = new BackupEngine(ChunkStore.open(storePath));
+        BackupEngine.Stats s = engine.stats();
+        if (csv != null) {
+            save(Report.history(engine.history()), csv);
+        }
+        long stored = s.chunkBytes() + s.metadataBytes();
         print("Snapshots         %d (%d files)", s.snapshots(), s.files());
         print("Full copies       %s", bytes(s.logicalBytes()));
         print("Whole-file dedup  %s", bytes(s.fileLevelBytes()));
-        print("Chunk dedup       %s in %d chunks + %s of snapshot metadata", bytes(s.chunkBytes()), s.chunks(),
-                bytes(s.snapshotBytes()));
+        print("Chunk dedup       %s in %d chunks + %s of metadata", bytes(s.chunkBytes()), s.chunks(),
+                bytes(s.metadataBytes()));
         print("Saved             %s (%s)", bytes(s.logicalBytes() - stored),
                 percent(s.logicalBytes() - stored, s.logicalBytes()));
         if (stored > 0) {
@@ -337,7 +383,7 @@ public final class Main {
         return String.format(Locale.ROOT, "%.1f %ciB", value, "KMGTP".charAt(unit));
     }
 
-    private static String percent(long part, long whole) {
+    static String percent(long part, long whole) {
         return String.format(Locale.ROOT, "%.1f%%", whole == 0 ? 0.0 : 100.0 * part / whole);
     }
 

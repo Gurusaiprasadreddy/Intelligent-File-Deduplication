@@ -343,6 +343,19 @@ async function showStore() {
       r.changes.length ? table(['Change', 'File', '#Size', '#In new blocks'], r.changes.map(c =>
         [c.kind[0].toUpperCase() + c.kind.slice(1), c.path, bytes(c.size), c.kind === 'deleted' ? '-' : bytes(c.newBytes)])) : ''));
   }
+  const snapshot = h('select', { name: 'snapshot', id: 'snapshot' }, [...all].reverse().map(p => h('option', { value: p.id }, `#${p.number}, ${snapshotTime(p.id)}`)));
+  const target = h('input', { name: 'target', id: 'target', placeholder: 'D:\\restored', spellcheck: 'false' });
+  target.value = $('#target')?.value || '';
+  const form = h('form', { style: { margin: '0' } }, h('label', {}, 'Snapshot', snapshot), h('label', {}, 'Restore to', target),
+    h('button', { class: 'btn', id: 'restore' }, 'Restore'));
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    busy('Restoring...', async () => {
+      const result = await call('restore', { store: values($('#backups form')).store, snapshot: snapshot.value, target: target.value });
+      done(`Restored ${plural(result.files, 'file')} (${bytes(result.bytes)}) to ${result.target}. All hashes match.`);
+    });
+  });
+  out.push(card('Restore', 'Rebuilds the files in an empty folder and checks every hash', form));
   $('#backups .out').replaceChildren(...out);
 }
 const backupActions = {

@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Future;
 
 /** Measures what each strategy would save on a set of files, without storing anything. */
 final class SavingsAnalyzer {
@@ -28,21 +29,28 @@ final class SavingsAnalyzer {
         rows.add(new Row("whole file", files.size() - redundant, logical - duplicates.wastedBytes(),
                 millisSince(start)));
 
-        for (String kind : List.of("fixed", "cdc")) {
-            Chunker chunker = Chunker.create(kind, averageChunkSize);
-            start = System.nanoTime();
-            Set<ChunkRef> unique = new HashSet<>();
-            for (ScannedFile file : files) {
-                try {
-                    unique.addAll(ChunkRef.ofFile(file.path(), chunker));
-                } catch (IOException e) {
-                    if (skipped.stream().noneMatch(s -> s.path().equals(file.path()))) {
-                        skipped.add(new Skipped(file.path(), e.toString()));
+        try (ParallelChunker worker = new ParallelChunker(ParallelChunker.defaultThreads())) {
+            for (String kind : List.of("fixed", "cdc")) {
+                Chunker chunker = Chunker.create(kind, averageChunkSize);
+                start = System.nanoTime();
+                Set<ChunkRef> unique = new HashSet<>();
+                List<Future<List<ChunkRef>>> results = new ArrayList<>();
+                for (ScannedFile file : files) {
+                    results.add(worker.submit(file.size(), w -> w.chunks(file.path(), chunker)));
+                }
+                for (int i = 0; i < files.size(); i++) {
+                    ScannedFile file = files.get(i);
+                    try {
+                        unique.addAll(ParallelChunker.await(results.get(i)));
+                    } catch (IOException e) {
+                        if (skipped.stream().noneMatch(s -> s.path().equals(file.path()))) {
+                            skipped.add(new Skipped(file.path(), e.toString()));
+                        }
                     }
                 }
+                long stored = unique.stream().mapToLong(ChunkRef::length).sum();
+                rows.add(new Row(chunker.describe(), unique.size(), stored, millisSince(start)));
             }
-            long stored = unique.stream().mapToLong(ChunkRef::length).sum();
-            rows.add(new Row(chunker.describe(), unique.size(), stored, millisSince(start)));
         }
         return new Result(logical, rows, duplicates, skipped);
     }

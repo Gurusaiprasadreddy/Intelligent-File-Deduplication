@@ -60,6 +60,7 @@ final class Dashboard implements AutoCloseable {
         api("compare", form -> compare(path(form, "old"), path(form, "new"), size(form)));
         api("backup", form -> backup(path(form, "folder"), path(form, "store"), size(form)));
         api("store", form -> describeStore(path(form, "store")));
+        api("restore", form -> restore(path(form, "store"), form.getOrDefault("snapshot", "latest"), path(form, "target")));
         api("verify", form -> verify(path(form, "store")));
         server.start();
     }
@@ -284,8 +285,8 @@ final class Dashboard implements AutoCloseable {
         List<String> ids = store.snapshotIds();
         Map<String, Object> result = new HashMap<>();
         result.put("logical", stats.logicalBytes());
-        result.put("stored", stats.chunkBytes() + stats.snapshotBytes());
-        result.put("metadata", stats.snapshotBytes());
+        result.put("stored", stats.chunkBytes() + stats.metadataBytes());
+        result.put("metadata", stats.metadataBytes());
         result.put("chunks", stats.chunks());
         result.put("history", engine.history().stream().map(h -> Map.of(
                 "id", h.id(), "files", h.files(), "bytes", h.bytes(), "newBytes", h.newBytes())).toList());
@@ -297,6 +298,13 @@ final class Dashboard implements AutoCloseable {
                     "kind", c.kind(), "path", c.path(), "size", c.size(), "newBytes", c.newBlockBytes())).toList());
         }
         return result;
+    }
+
+    private static Map<String, Object> restore(Path storePath, String id, Path target) throws IOException {
+        ChunkStore store = ChunkStore.open(storePath);
+        Snapshot snapshot = store.load(id);
+        new BackupEngine(store).restore(snapshot, target);
+        return Map.of("files", snapshot.files().size(), "bytes", snapshot.totalBytes(), "target", target);
     }
 
     private static Map<String, Object> verify(Path storePath) throws IOException {

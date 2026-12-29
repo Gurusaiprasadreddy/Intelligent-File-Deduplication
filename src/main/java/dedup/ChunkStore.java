@@ -1,6 +1,7 @@
 package dedup;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -11,6 +12,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 /**
@@ -18,23 +20,27 @@ import java.util.stream.Stream;
  * <pre>
  *   store/dedup-store           marker file
  *   store/objects/ab/abcd...    one file per unique chunk, named by its SHA-256
- *   store/snapshots/ID.txt      which chunks make up which file
+ *   store/metadata.db           which chunks make up which file (see MetadataDatabase)
  * </pre>
  */
 final class ChunkStore {
     private static final String MARKER = "dedup-store";
+    /** Keeps the temp files of two programs using the same store apart. */
+    private static final long PROCESS_ID = ProcessHandle.current().pid();
     private static final String MARKER_TEXT = "dedup store format 1\n";
 
     private final Path root;
     private final Path objects;
-    private final Path snapshots;
+    private final MetadataDatabase database;
     /** Chunks already confirmed present, to avoid asking the file system again. */
-    private final Set<String> present = new HashSet<>();
+    private final Set<String> present = ConcurrentHashMap.newKeySet();
 
-    private ChunkStore(Path root) {
+    private ChunkStore(Path root) throws IOException {
         this.root = root;
         this.objects = root.resolve("objects");
-        this.snapshots = root.resolve("snapshots");
+        Files.createDirectories(objects);
+        this.database = new MetadataDatabase(root.resolve("metadata.db"));
+        importLegacySnapshots();
     }
 
     static ChunkStore open(Path root) throws IOException {
@@ -53,10 +59,27 @@ final class ChunkStore {
             }
             Files.writeString(root.resolve(MARKER), MARKER_TEXT);
         }
-        ChunkStore store = new ChunkStore(root);
-        Files.createDirectories(store.objects);
-        Files.createDirectories(store.snapshots);
-        return store;
+        return new ChunkStore(root);
+    }
+
+    /** Copies snapshots saved by version 1.0.0 into the database. The old files are left alone. */
+    private void importLegacySnapshots() throws IOException {
+        Path folder = root.resolve("snapshots");
+        if (!Files.isDirectory(folder)) {
+            return;
+        }
+        Set<String> known = new HashSet<>(database.snapshotIds());
+        try (Stream<Path> paths = Files.list(folder)) {
+            for (Path path : paths.sorted().toList()) {
+                String name = path.getFileName().toString();
+                if (name.endsWith(".txt")) {
+                    String id = name.substring(0, name.length() - ".txt".length());
+                    if (!known.contains(id)) {
+                        database.save(LegacySnapshot.parse(id, Files.readAllLines(path)));
+                    }
+                }
+            }
+        }
     }
 
     static boolean isEmpty(Path directory) throws IOException {
@@ -73,24 +96,29 @@ final class ChunkStore {
         return objects.resolve(hash.substring(0, 2)).resolve(hash);
     }
 
-    /** Stores a chunk unless it is already there. Returns true if it was new. */
+    /**
+     * Stores a chunk unless it is already there. Returns true if it was new. Safe to call from
+     * several threads: for equal chunks, one thread writes and the others move on.
+     */
     boolean put(String hash, byte[] buffer, int offset, int length) throws IOException {
-        if (present.contains(hash)) {
+        if (!present.add(hash)) {
             return false;
         }
-        Path target = objectPath(hash);
-        // The size check lets a backup repair a chunk that was truncated on disk.
-        boolean isNew = !Files.exists(target) || Files.size(target) != length;
-        if (isNew) {
-            Files.createDirectories(target.getParent());
-            writeAtomically(target, temp -> {
-                try (var out = Files.newOutputStream(temp)) {
-                    out.write(buffer, offset, length);
-                }
-            });
+        try {
+            Path target = objectPath(hash);
+            // The size check lets a backup repair a chunk that was truncated on disk.
+            if (Files.exists(target) && Files.size(target) == length) {
+                return false;
+            }
+            if (!Files.isDirectory(target.getParent())) {
+                Files.createDirectories(target.getParent());
+            }
+            writeAtomically(target, buffer, offset, length);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            present.remove(hash);
+            throw e;
         }
-        present.add(hash);
-        return isNew;
     }
 
     /** Reads a chunk and checks it against its name. */
@@ -124,57 +152,41 @@ final class ChunkStore {
     }
 
     void save(Snapshot snapshot) throws IOException {
-        writeAtomically(snapshotPath(snapshot.id()), temp -> Files.write(temp, snapshot.toLines()));
+        database.save(snapshot);
     }
 
     /** Snapshot ids, oldest first (ids are UTC timestamps, so they sort by time). */
     List<String> snapshotIds() throws IOException {
-        try (Stream<Path> paths = Files.list(snapshots)) {
-            return paths.map(p -> p.getFileName().toString())
-                    .filter(name -> name.endsWith(".txt"))
-                    .map(name -> name.substring(0, name.length() - ".txt".length()))
-                    .sorted()
-                    .toList();
-        }
+        return database.snapshotIds();
     }
 
     /** @param id a snapshot id or "latest" */
     Snapshot load(String id) throws IOException {
+        if (!id.equals("latest")) {
+            return database.load(id);
+        }
         List<String> ids = snapshotIds();
         if (ids.isEmpty()) {
             throw new IOException("The store has no snapshots");
         }
-        String resolved = id.equals("latest") ? ids.getLast() : id;
-        if (!ids.contains(resolved)) {
-            throw new IOException("No such snapshot: " + id);
-        }
-        return Snapshot.parse(resolved, Files.readAllLines(snapshotPath(resolved)));
+        return database.load(ids.getLast());
     }
 
-    long snapshotBytes() throws IOException {
-        long total = 0;
-        for (String id : snapshotIds()) {
-            total += Files.size(snapshotPath(id));
-        }
-        return total;
-    }
-
-    private Path snapshotPath(String id) {
-        return snapshots.resolve(id + ".txt");
-    }
-
-    private interface Writer {
-        void writeTo(Path temp) throws IOException;
+    long metadataBytes() throws IOException {
+        return database.sizeOnDisk();
     }
 
     /** Write-then-rename: a crash can leave a stray temp file, never a half-written object. */
-    private static void writeAtomically(Path target, Writer writer) throws IOException {
-        Path temp = Files.createTempFile(target.getParent(), "tmp-", ".part");
+    private static void writeAtomically(Path target, byte[] buffer, int offset, int length) throws IOException {
+        Path temp = target.resolveSibling(target.getFileName() + "." + PROCESS_ID + ".part");
         try {
-            writer.writeTo(temp);
+            try (OutputStream out = Files.newOutputStream(temp)) {
+                out.write(buffer, offset, length);
+            }
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } finally {
+        } catch (IOException e) {
             Files.deleteIfExists(temp);
+            throw e;
         }
     }
 }
