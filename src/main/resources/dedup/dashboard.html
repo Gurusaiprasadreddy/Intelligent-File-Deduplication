@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dedup dashboard</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,.10);
+  --s1: #257de0; --s2: #f47230; --muted: #c2c2c2; --button: #2370cd;
+  --good: #0aac23; --critical: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.10);
+    --s1: #338ced; --s2: #e76624; --muted: #5a5a5a; --button: #2370cd;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main, header { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+header { padding-top: 28px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; margin: 0; }
+p { margin: 0; }
+.sub { color: var(--ink-2); font-size: 14px; }
+nav { display: flex; gap: 24px; margin: 20px 0; border-bottom: 1px solid var(--grid); }
+nav button { all: unset; cursor: pointer; padding: 8px 0; color: var(--ink-2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+nav button[aria-selected=true] { color: var(--ink); font-weight: 600; border-color: var(--s1); }
+:focus-visible, nav button:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 20px; }
+label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); flex: 1 1 260px; }
+label.small { flex: 0 0 110px; }
+input, select { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 7px 10px; width: 100%; height: 38px; }
+.btn { font: inherit; font-weight: 600; height: 38px; padding: 0 16px; border-radius: 6px; cursor: pointer; border: 1px solid var(--axis); background: var(--surface); color: var(--ink); }
+.btn.primary { background: var(--button); border-color: var(--button); color: #fff; }
+.btn:disabled { opacity: .5; cursor: default; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 16px; }
+.card > .sub { margin-bottom: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.tiles .card { margin: 0; }
+.tile b { display: block; font-size: 26px; font-weight: 600; line-height: 1.3; }
+.tile.hero { grid-column: span 2; }
+.tile.hero b { font-size: 52px; line-height: 1.1; }
+.busy { opacity: .5; }
+#status { min-height: 24px; margin-bottom: 12px; font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
+#status.error { color: var(--ink); }
+#status.error::before { content: "\2715  "; color: var(--critical); font-weight: 700; }
+#status.ok::before { content: "\2713  "; color: var(--good); font-weight: 700; }
+.bars { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; align-items: center; }
+.track { display: flex; align-items: center; gap: 8px; border-left: 1px solid var(--axis); padding: 4px 90px 4px 0; }
+.bar { height: 22px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--muted); }
+.bar.on { background: var(--s1); }
+.track span { white-space: nowrap; margin-right: -90px; }
+.track:hover .bar, .mark:hover, .mark:focus { filter: brightness(1.12); }
+.legend { display: flex; gap: 16px; font-size: 13px; color: var(--ink-2); margin-bottom: 12px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.strip-row { display: grid; grid-template-columns: 44px 1fr; gap: 12px; align-items: center; margin-top: 8px; }
+.strip { display: flex; gap: 2px; height: 28px; }
+.cell { flex: 1; min-width: 0; border-radius: 2px; background: var(--s1); }
+.cell.new { background: var(--s2); }
+.cell:hover { filter: brightness(1.2); }
+.verdict { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.verdict b { font-size: 18px; }
+details { margin-top: 16px; font-size: 14px; }
+summary { cursor: pointer; color: var(--ink-2); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th { text-align: left; font-weight: 600; color: var(--ink-2); }
+th, td { padding: 7px 12px 7px 0; border-bottom: 1px solid var(--grid); vertical-align: top; overflow-wrap: anywhere; }
+td { min-width: 76px; }
+.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+svg { display: block; width: 100%; }
+svg text { fill: var(--ink-2); font-size: 12px; }
+#tip { position: fixed; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 10px; font-size: 13px; color: var(--ink-2); box-shadow: 0 2px 10px rgba(0,0,0,.15); max-width: 320px; }
+#tip b { color: var(--ink); display: block; }
+.empty { text-align: center; padding: 48px 20px; }
+@media (max-width: 560px) { .tile.hero { grid-column: auto; } .strip { gap: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>File deduplication</h1>
+    <p class="sub">Find repeated data, see what changed, store it once</p>
+  </div>
+  <button class="btn" id="sample" title="Creates temporary files, deleted when the dashboard stops">Load sample data</button>
+</header>
+<main>
+  <nav role="tablist">
+    <button role="tab" id="tab-analyze" aria-controls="analyze">Savings</button>
+    <button role="tab" id="tab-compare" aria-controls="compare">Compare versions</button>
+    <button role="tab" id="tab-backups" aria-controls="backups">Backups</button>
+  </nav>
+  <p id="status" role="status"></p>
+
+  <section id="analyze" role="tabpanel" aria-labelledby="tab-analyze">
+    <form>
+      <label>Folder <input name="folder" placeholder="D:\Photos" spellcheck="false" required></label>
+      <label class="small">Chunk size <select name="size"></select></label>
+      <button class="btn primary">Analyze</button>
+    </form>
+    <div class="out"><div class="card empty sub">Enter a folder to see how much space deduplication would save. Your files are only read.</div></div>
+  </section>
+
+  <section id="compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
+    <form>
+      <label>Old version <input name="old" placeholder="D:\report-v1.docx" spellcheck="false" required></label>
+      <label>New version <input name="new" placeholder="D:\report-v2.docx" spellcheck="false" required></label>
+      <label class="small">Chunk size <select name="size"></select></label>
+      <button class="btn primary">Compare</button>
+    </form>
+    <div class="out"><div class="card empty sub">Enter two versions of a file to see which blocks changed.</div></div>
+  </section>
+
+  <section id="backups" role="tabpanel" aria-labelledby="tab-backups" hidden>
+    <form>
+      <label>Folder to back up <input name="folder" placeholder="D:\Photos" spellcheck="false"></label>
+      <label>Store <input name="store" placeholder="E:\my-store" spellcheck="false" required></label>
+      <label class="small">Chunk size <select name="size"></select></label>
+      <button class="btn primary" value="backup">Back up now</button>
+      <button class="btn" value="open">Open store</button>
+      <button class="btn" value="verify">Verify</button>
+      <button class="btn" value="edit" id="edit" hidden>Edit sample files</button>
+    </form>
+    <div class="out"><div class="card empty sub">Back up a folder, or open an existing store, to see its history.</div></div>
+  </section>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+
+<script nonce="{{TOKEN}}">
+'use strict';
+const TOKEN = '{{TOKEN}}';
+const $ = selector => document.querySelector(selector);
+const tabs = ['analyze', 'compare', 'backups'];
+
+// --- helpers. All data goes in as text nodes, never as HTML. ---
+function h(tag, attrs = {}, ...children) {
+  const svg = ['svg', 'path', 'line', 'text', 'rect', 'g'].includes(tag);
+  const node = svg ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === 'style') Object.assign(node.style, value); else node.setAttribute(key, value);
+  }
+  node.append(...children.flat().map(c => c instanceof Node ? c : String(c)));
+  return node;
+}
+function bytes(n) {
+  if (Math.abs(n) < 1024) return n + ' B';
+  let unit = -1;
+  do { n /= 1024; unit++; } while (Math.abs(n) >= 1024 && unit < 4);
+  return n.toFixed(1) + ' ' + 'KMGTP'[unit] + 'iB';
+}
+const count = n => n.toLocaleString('en');
+const plural = (n, word) => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
+// Never rounds "almost all" up to 100% or "a little" down to 0%.
+function percent(part, whole) {
+  if (!whole) return '0%';
+  const p = 100 * part / whole;
+  if (p > 99.9 && p < 100) return '>99.9%';
+  if (p > 0 && p < 0.1) return '<0.1%';
+  return (p % 1 ? p.toFixed(1) : p) + '%';
+}
+function table(headers, rows) {
+  // A header starting with '#' marks a numeric column.
+  const cls = i => headers[i][0] === '#' ? { class: 'n' } : {};
+  return h('div', { class: 'scroll' }, h('table', {},
+    h('thead', {}, h('tr', {}, headers.map((t, i) => h('th', cls(i), t.replace('#', ''))))),
+    h('tbody', {}, rows.map(row => h('tr', {}, row.map((c, i) => h('td', cls(i), c)))))));
+}
+const tableView = (headers, rows) => h('details', {}, h('summary', {}, 'View as table'), table(headers, rows));
+const card = (title, sub, ...rest) => h('div', { class: 'card' }, h('h2', {}, title), h('p', { class: 'sub' }, sub), rest);
+const tile = (label, value, note, hero) => h('div', { class: 'card tile' + (hero ? ' hero' : '') },
+  h('span', { class: 'sub' }, label), h('b', {}, value), h('span', { class: 'sub' }, note));
+const legend = items => h('div', { class: 'legend' }, items.map(([name, color]) =>
+  h('span', {}, h('i', { style: { background: color } }), name)));
+
+const tip = $('#tip');
+function tooltip(node, value, ...lines) {
+  const show = (x, y) => {
+    tip.replaceChildren(h('b', {}, value), ...lines.map(l => h('div', {}, l)));
+    tip.hidden = false;
+    const box = tip.getBoundingClientRect();
+    tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - box.width - 8)) + 'px';
+    tip.style.top = Math.max(8, y - box.height - 12) + 'px';
+  };
+  node.addEventListener('pointermove', e => show(e.clientX, e.clientY));
+  node.addEventListener('focus', () => { const r = node.getBoundingClientRect(); show(r.left + r.width / 2, r.top); });
+  for (const type of ['pointerleave', 'blur']) node.addEventListener(type, () => { tip.hidden = true; });
+  return node;
+}
+function status(text, kind = '') { $('#status').textContent = text; $('#status').className = kind; }
+
+async function call(name, data = {}) {
+  let response;
+  try {
+    response = await fetch('/api/' + name, { method: 'POST', headers: { 'X-Dedup-Token': TOKEN }, body: new URLSearchParams(data) });
+  } catch { throw new Error('The dashboard is not running. Start it again with: dedup dashboard'); }
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error);
+  return body;
+}
+let working = false;
+async function busy(text, task) {
+  if (working) return;
+  working = true;
+  tip.hidden = true;
+  status(text);
+  document.querySelectorAll('.btn').forEach(b => { b.disabled = true; });
+  document.querySelectorAll('.out').forEach(o => o.classList.add('busy'));
+  try { await task(); } catch (e) { status(e.message, 'error'); } finally {
+    working = false;
+    document.querySelectorAll('.btn').forEach(b => { b.disabled = false; });
+    document.querySelectorAll('.out').forEach(o => o.classList.remove('busy'));
+  }
+}
+const values = form => Object.fromEntries(new FormData(form));
+function done(text, skipped = []) {
+  if (skipped.length) status(`${text} Skipped ${plural(skipped.length, 'item')}: ${skipped.slice(0, 3).join('; ')}${skipped.length > 3 ? '; ...' : ''}`, 'error');
+  else status(text, 'ok');
+}
+
+// --- Savings ---
+const strategyName = s => s === 'no dedup' ? 'No deduplication' : s === 'whole file' ? 'Whole files'
+  : s.startsWith('fixed') ? 'Fixed-size chunks' : 'Content-defined chunks';
+
+async function analyze() {
+  const r = await call('analyze', values($('#analyze form')));
+  const best = r.strategies.at(-1);
+  const max = Math.max(1, r.bytes);
+  const bars = h('div', { class: 'bars' }, r.strategies.flatMap(s => [
+    h('div', {}, strategyName(s.name)),
+    tooltip(h('div', { class: 'track', tabindex: 0 },
+      h('div', { class: 'bar' + (s === best ? ' on' : ''), style: { width: 100 * s.stored / max + '%' } }),
+      h('span', {}, bytes(s.stored))),
+      bytes(s.stored) + ' stored', `${percent(r.bytes - s.stored, r.bytes)} saved`,
+      plural(s.units, s.name.includes('-') ? 'unique chunk' : 'file'))]));
+  $('#analyze .out').replaceChildren(
+    h('div', { class: 'tiles' },
+      tile('Space saved with content-defined chunks', percent(r.bytes - best.stored, r.bytes), `${bytes(r.bytes)} would fit in ${bytes(best.stored)}`, true),
+      tile('Files scanned', count(r.files), `${count(r.fullyRead)} needed a full read to find duplicates`),
+      tile('In duplicate files', bytes(r.reclaimable), plural(r.groupCount, 'group') + ' of identical files')),
+    card('Storage needed by each strategy', 'Lower is better', bars,
+      tableView(['Strategy', '#Unique pieces', '#Stored', '#Saved', '#Time'], r.strategies.map(s =>
+        [strategyName(s.name), count(s.units), bytes(s.stored), percent(r.bytes - s.stored, r.bytes), count(s.millis) + ' ms']))),
+    card('Identical files', r.groupCount > r.groups.length ? `Largest ${r.groups.length} of ${count(r.groupCount)} groups` : 'Same content, saved more than once',
+      r.groups.length ? table(['Files', '#Copies', '#Size each', '#Wasted'], r.groups.map(g => [
+        h('div', {}, g.paths.map(p => h('div', {}, p)), g.copies > g.paths.length ? `and ${count(g.copies - g.paths.length)} more` : ''),
+        count(g.copies), bytes(g.size), bytes(g.wasted)])) : h('p', {}, 'No identical files found.')));
+  done(`Analyzed ${plural(r.files, 'file')}.`, r.skipped);
+}
+
+// --- Compare ---
+function strip(label, cells, total) {
+  const cellSize = total / cells.length;
+  const changedCells = cells.filter(c => c > 0).length;
+  return h('div', { class: 'strip-row' }, h('span', { class: 'sub' }, label),
+    h('div', { class: 'strip', role: 'img', 'aria-label': `${label} file: ${changedCells} of ${cells.length} parts contain changed blocks` },
+      cells.map((changed, i) => tooltip(h('div', { class: 'cell' + (changed ? ' new' : '') }),
+        changed ? bytes(changed) + ' in changed blocks' : 'All blocks shared',
+        `${label} file, ${bytes(Math.floor(i * cellSize))} to ${bytes(Math.floor((i + 1) * cellSize))}`))));
+}
+async function compare() {
+  const files = values($('#compare form'));
+  const { results } = await call('compare', files);
+  const fileName = path => path.replace(/^"|"$/g, '').split(/[\\/]/).pop();
+  const names = { fixed: ['Fixed-size chunks', 'Cut every N bytes, so an insertion shifts everything after it'],
+    cdc: ['Content-defined chunks', 'Cut where the content matches a pattern, so boundaries move with the data'] };
+  $('#compare .out').replaceChildren(
+    h('p', { style: { marginBottom: '8px' } }, h('b', {}, fileName(files.old)), ' compared with ', h('b', {}, fileName(files.new))),
+    legend([['Shared by both versions', 'var(--s1)'], ['Contains changed blocks', 'var(--s2)']]),
+    ...results.map(r => card(...names[r.kind],
+      h('div', { class: 'verdict' }, h('b', {}, `${percent(r.reused, r.newBytes)} reused`),
+        h('span', { class: 'sub' }, `${bytes(r.added)} of ${bytes(r.newBytes)} would be stored again`)),
+      strip('Old', r.oldCells, r.oldBytes), strip('New', r.newCells, r.newBytes))),
+    h('div', { class: 'card' }, table(['Chunking', '#Blocks in new file', '#Reused', '#Stored again'],
+      results.map(r => [names[r.kind][0], count(r.blocks), bytes(r.reused), bytes(r.added)])),
+      h('p', { class: 'sub', style: { marginTop: '12px' } }, 'Each strip shows a whole file from start to end in up to 120 equal parts. A part is orange if any block in it changed, so small changes look larger than they are.')));
+  done('Compared both versions.');
+}
+
+// --- Backups ---
+const snapshotTime = id => {
+  const m = id.match(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/);
+  return m ? new Date(Date.UTC(m[1], m[2] - 1, m[3], m[4], m[5], m[6])).toLocaleString() : id;
+};
+function niceStep(max) { // clean steps in binary units
+  const unit = 1024 ** Math.max(0, Math.floor(Math.log(max) / Math.log(1024)));
+  const rough = max / unit / 4;
+  return unit * ([0.25, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500].find(s => s >= rough) || 256);
+}
+const axisLabel = n => bytes(n).replace('.0 ', ' ');
+function historyChart(points) {
+  const W = Math.max(280, Math.min(1000, $('#backups').clientWidth - 42)), H = 260, left = 76, top = 12, bottom = 34;
+  const step = niceStep(Math.max(1, ...points.map(p => p.full)));
+  const max = step * Math.ceil(Math.max(1, ...points.map(p => p.full)) / step);
+  const y = v => top + (H - top - bottom) * (1 - v / max);
+  const slot = (W - left) / points.length;
+  const width = Math.min(24, slot / 2 - 6);
+  const column = (x, value, color) => {
+    const t = Math.min(y(value), y(0) - 1), r = Math.min(4, y(0) - t);
+    return h('path', { fill: color, d: `M${x},${y(0)}V${t + r}q0,${-r} ${r},${-r}h${width - 2 * r}q${r},0 ${r},${r}V${y(0)}z` });
+  };
+  const svg = h('svg', { viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': 'Running totals after each snapshot' });
+  for (let v = 0; v <= max; v += step) {
+    svg.append(h('line', { x1: left, x2: W, y1: y(v), y2: y(v), stroke: v ? 'var(--grid)' : 'var(--axis)' }),
+      h('text', { x: left - 10, y: y(v) + 4, 'text-anchor': 'end' }, axisLabel(v)));
+  }
+  points.forEach((p, i) => {
+    const center = left + slot * (i + 0.5);
+    svg.append(tooltip(h('g', { class: 'mark', tabindex: 0, 'aria-label': `Snapshot ${p.number}: full copies ${bytes(p.full)}, stored ${bytes(p.stored)}` },
+      h('rect', { x: left + slot * i, y: top, width: slot, height: H - top - bottom, fill: 'transparent' }),
+      column(center - width - 1, p.full, 'var(--s2)'), column(center + 1, p.stored, 'var(--s1)')),
+      `${bytes(p.stored)} instead of ${bytes(p.full)}`, `Snapshot ${p.number}, ${snapshotTime(p.id)}`, `This snapshot added ${bytes(p.newBytes)}`),
+      h('text', { x: center, y: H - 10, 'text-anchor': 'middle' }, '#' + p.number));
+  });
+  return svg;
+}
+async function showStore() {
+  const r = await call('store', { store: values($('#backups form')).store });
+  let full = 0, stored = 0;
+  const all = r.history.map((p, i) => ({ ...p, number: i + 1, full: full += p.bytes, stored: stored += p.newBytes }));
+  if (!all.length) {
+    $('#backups .out').replaceChildren(h('div', { class: 'card empty sub' }, 'This store has no snapshots yet.'));
+    return;
+  }
+  const points = all.slice(-12);
+  const out = [
+    h('div', { class: 'tiles' },
+      tile('Space saved', percent(r.logical - r.stored, r.logical), `${bytes(r.stored)} on disk instead of ${bytes(r.logical)}`, true),
+      tile('Dedup ratio', (r.stored ? r.logical / r.stored : 0).toFixed(2) + ' : 1', `includes ${bytes(r.metadata)} of metadata`),
+      tile('Snapshots', count(all.length), plural(r.chunks, 'unique chunk'))),
+    card('Total storage after each snapshot', all.length > 12 ? `Latest 12 of ${count(all.length)} snapshots` : 'Chunk data, added up over all snapshots',
+      legend([['Full copies', 'var(--s2)'], ['Deduplicated', 'var(--s1)']]), historyChart(points),
+      tableView(['Snapshot', 'Time', '#Files', '#Size', '#Added to store', '#Total stored', '#Full copies'], [...points].reverse().map(p =>
+        ['#' + p.number, snapshotTime(p.id), count(p.files), bytes(p.bytes), bytes(p.newBytes), bytes(p.stored), bytes(p.full)])))];
+  if (r.changes) {
+    out.push(card('Changes in the latest snapshot', `${plural(r.changeCount, 'change')}, ${plural(r.unchanged, 'file')} unchanged` + (r.changeCount > r.changes.length ? ` (first ${r.changes.length} shown)` : ''),
+      r.changes.length ? table(['Change', 'File', '#Size', '#In new blocks'], r.changes.map(c =>
+        [c.kind[0].toUpperCase() + c.kind.slice(1), c.path, bytes(c.size), c.kind === 'deleted' ? '-' : bytes(c.newBytes)])) : ''));
+  }
+  $('#backups .out').replaceChildren(...out);
+}
+const backupActions = {
+  async backup(data) {
+    if (!data.folder) throw new Error('Enter a folder to back up.');
+    const r = await call('backup', data);
+    await showStore();
+    done(`Backed up ${plural(r.files, 'file')} (${bytes(r.bytes)}). Only ${bytes(r.newBytes)} was new.`, r.skipped);
+  },
+  async open() { await showStore(); done('Opened the store.'); },
+  async verify(data) {
+    const r = await call('verify', data);
+    if (r.problems.length) status(`${plural(r.problems.length, 'damaged chunk')} of ${count(r.checked)}: ${r.problems.slice(0, 3).join('; ')}`, 'error');
+    else done(`All ${count(r.checked)} chunks match their hashes.`);
+  },
+  async edit() { done((await call('sample/edit')).message + '. Now back up again.'); },
+};
+
+// --- wiring ---
+function select(name) {
+  for (const tab of tabs) {
+    $('#' + tab).hidden = tab !== name;
+    $('#tab-' + tab).setAttribute('aria-selected', tab === name);
+    $('#tab-' + tab).tabIndex = tab === name ? 0 : -1;
+  }
+  if (!working) status('');
+  history.replaceState(null, '', '#' + name);
+}
+tabs.forEach((tab, i) => {
+  $('#tab-' + tab).addEventListener('click', () => select(tab));
+  $('#tab-' + tab).addEventListener('keydown', e => {
+    const move = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (move) { const next = tabs[(i + move + tabs.length) % tabs.length]; select(next); $('#tab-' + next).focus(); }
+  });
+});
+document.querySelectorAll('select[name=size]').forEach(s => {
+  s.append(...['4K', '16K', '64K', '256K', '1M'].map(v => h('option', { value: v }, v + 'iB')));
+  s.value = '16K';
+});
+const onSubmit = (id, handler) => $(`#${id} form`).addEventListener('submit', e => { e.preventDefault(); handler(e); });
+onSubmit('analyze', () => busy('Analyzing... large folders can take a while.', analyze));
+onSubmit('compare', () => busy('Comparing...', compare));
+onSubmit('backups', e => busy('Working...', () => backupActions[e.submitter?.value || 'backup'](values(e.target))));
+$('#sample').addEventListener('click', () => busy('Creating sample files...', async () => {
+  const s = await call('sample');
+  $('#analyze [name=folder]').value = $('#backups [name=folder]').value = s.folder;
+  $('#backups [name=store]').value = s.store;
+  $('#compare [name=old]').value = s.old;
+  $('#compare [name=new]').value = s.new;
+  $('#edit').hidden = false;
+  $('#backups .out').replaceChildren(h('div', { class: 'card empty sub' }, 'Sample folder ready. Back it up, edit the sample files, then back up again.'));
+  await compare();
+  await analyze();
+  done('Sample data is ready in all three tabs. It is deleted when the dashboard stops.');
+}));
+select(tabs.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'analyze');
+</script>
+</body>
+</html>
