@@ -1,13 +1,38 @@
 # Intelligent File Deduplication & Storage Optimization Engine
 
-A Java 21 desktop app and command line tool that finds duplicate files, splits files into chunks, stores each
-unique chunk once, and measures the space saved. It uses JavaFX for the app and
-SQLite for its metadata; the algorithms are written from scratch.
+A Java 21 desktop app and command line tool that finds duplicate files, stores repeated data only
+once, and measures the space saved. The deduplication algorithms are written from scratch; JavaFX
+provides the window and SQLite stores the metadata.
 
-**Live demo: <https://intelligent-file-deduplication.onrender.com>**
-(runs in your browser; your files are not uploaded)
+**[Live demo](https://intelligent-file-deduplication.onrender.com)** (runs in your browser, nothing is uploaded)
 
-[Download the latest release](https://github.com/Gurusaiprasadreddy/Intelligent-File-Deduplication/releases/latest).
+**[Download](https://github.com/Gurusaiprasadreddy/Intelligent-File-Deduplication/releases/latest)**
+
+![Two versions of a 16 MiB file that differ by 5 inserted bytes: fixed-size chunks reuse nothing, content-defined chunks reuse 99.9%](images/compare-versions.png)
+
+*Five bytes were inserted near the start of a 16 MiB file. Fixed-size chunks (top) must store the whole
+file again. Content-defined chunks (bottom) store only 20 KiB.*
+
+## Features
+
+- Find identical files by SHA-256 hash, reading as little as possible
+- Split files into fixed-size or content-defined chunks and store each unique chunk once
+- Show which blocks changed between two versions of a file
+- Back up folders as snapshots, and restore any snapshot with every hash checked
+- Detect missing or damaged data
+- Compare the savings and speed of each strategy, and export reports as CSV
+- Use it as a desktop app, a web dashboard or a command line tool
+
+## Quick start
+
+With Java 21 or newer on Windows, download `dedup.jar` from the
+[latest release](https://github.com/Gurusaiprasadreddy/Intelligent-File-Deduplication/releases/latest) and run:
+
+```
+java -jar dedup.jar app
+```
+
+To build it yourself, see [Build and run](#build-and-run).
 
 ## The problem
 
@@ -67,11 +92,19 @@ Add `--csv report.csv` to `scan`, `analyze`, `benchmark` or `stats` to save the 
 
 ## Desktop app
 
-`.\dedup.cmd app` opens a JavaFX window with three tabs:
+`.\dedup.cmd app` opens a window with three tabs.
 
-- **Savings**: choose a folder, compare the four strategies, list identical files, export CSV.
-- **Backups**: back up, verify, see what changed, and restore any snapshot to an empty folder.
-- **Benchmark**: compare chunk sizes, fixed-size against content-defined chunks, and one thread against many.
+**Savings**: choose a folder, compare the four strategies, list identical files, export CSV.
+
+![Savings tab: bar chart of the storage each strategy needs, with a list of identical files](images/app-savings.png)
+
+**Backups**: back up, verify, see what changed, and restore any snapshot to an empty folder.
+
+![Backups tab: list of snapshots, the changes in the latest one, and restore controls](images/app-backups.png)
+
+**Benchmark**: compare chunk sizes, fixed-size against content-defined chunks, and one thread against many.
+
+![Benchmark tab: storage and time for each chunk size and chunking method](images/app-benchmark.png)
 
 JavaFX prints an "Unsupported JavaFX configuration" warning at startup because it is packed into a
 single jar. It is harmless.
@@ -95,6 +128,22 @@ A two-minute demo:
 
 You can also enter your own folders. Press Ctrl+C in the terminal to stop the dashboard, which also
 deletes the sample files and any store inside the sample folder. If port 8080 is busy, add `--port 8081`.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Folder] --> B[Scan files]
+    B --> C[Cut into chunks]
+    C --> D[Hash each chunk]
+    D --> E{Already stored?}
+    E -->|No| F[(Chunk files)]
+    E -->|Yes| G[Reuse it]
+    F --> H[(SQLite: which chunks make up each file)]
+    G --> H
+    H --> I[Restore and check hashes]
+    F --> I
+```
 
 ## How it was built, step by step
 
@@ -168,6 +217,13 @@ metadata as part of the stored size.
 
 **Choosing a chunk size.** Smaller chunks find more duplicates but need more metadata and more
 small files in the store. The default is 16K; try `--size 64K` or more for large media.
+
+## Testing
+
+`.\build.cmd test` runs 24 JUnit tests. They cover chunk boundaries, duplicate detection, backup and
+restore, damaged and missing chunks, unsafe paths, parallel processing, the database, CSV files and the
+web dashboard. A stress test makes about 60 random edits between backups of about 1,000 files and then checks
+that every snapshot restores exactly.
 
 ## Limits
 
