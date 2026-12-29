@@ -1,0 +1,7 @@
+# Hosts the online demo on Render. The Java dashboard is for local use only and must not be hosted.
+services:
+  - type: web
+    runtime: static
+    name: intelligent-file-deduplication
+    buildCommand: ""
+    staticPublishPath: ./docs
